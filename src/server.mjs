@@ -2,6 +2,16 @@
 import readline from "node:readline";
 
 const BASE_URL = (process.env.LATENS_API_URL || "https://latens.trade").replace(/\/+$/, "");
+const DEFAULT_WALLET = (process.env.LATENS_WALLET || "").trim();
+
+function buildHeaders(extra = {}, walletOverride = "") {
+  const headers = { Accept: "application/json", ...extra };
+  const candidate = (walletOverride || DEFAULT_WALLET).trim();
+  if (/^0x[a-fA-F0-9]{40}$/.test(candidate)) {
+    headers["X-Latens-Wallet"] = candidate;
+  }
+  return headers;
+}
 
 const TOOLS = [
   {
@@ -16,13 +26,37 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        gpu_model: { type: "string", description: "Canonical GPU model filter (e.g. H100 SXM, A100 SXM, RTX 4090, MI300X)" },
+        model: {
+          type: "string",
+          description: "Canonical GPU model filter (e.g. H100 SXM, A100 SXM, RTX 4090, MI300X)",
+        },
+        gpu_model: {
+          type: "string",
+          description: "Alias for model",
+        },
         provider: {
           type: "string",
-          enum: ["vast", "runpod", "cudo", "vultr", "akash", "lambda", "crusoe", "scaleway"],
+          enum: ["all", "vast", "runpod", "cudo", "vultr", "akash", "lambda", "crusoe", "scaleway"],
+        },
+        category: {
+          type: "string",
+          enum: [
+            "all",
+            "all_dedicated",
+            "dedicated_instance",
+            "secure_pod",
+            "community_pod",
+            "cloud_vm",
+            "bare_metal",
+            "decentralized_lease",
+            "interruptible_spot",
+          ],
         },
         min_vram_gb: { type: "number" },
-        max_hourly_usd: { type: "number" },
+        max_price_per_gpu_usd: { type: "number" },
+        max_hourly_usd: { type: "number", description: "Alias for max_price_per_gpu_usd" },
+        gpu_count: { type: "integer", minimum: 1 },
+        region: { type: "string" },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 15 },
       },
     },
@@ -52,22 +86,27 @@ const TOOLS = [
     },
     inputSchema: {
       type: "object",
-      required: ["hourly_rate_usd", "duration_hours"],
+      required: ["duration_hours"],
       properties: {
-        hourly_rate_usd: { type: "number", minimum: 0 },
+        offer_id: { type: "string", description: "Normalized offer ID from latens_list_gpu_offers" },
+        gpu_model: { type: "string" },
+        hourly_price_per_gpu_usd: { type: "number", minimum: 0 },
+        hourly_rate_usd: { type: "number", minimum: 0, description: "Alias for hourly_price_per_gpu_usd" },
         duration_hours: { type: "number", exclusiveMinimum: 0 },
-        instance_count: { type: "integer", minimum: 1, default: 1 },
+        gpu_count: { type: "integer", minimum: 1, default: 1 },
+        instance_count: { type: "integer", minimum: 1, description: "Alias for gpu_count" },
         storage_gb: { type: "number", minimum: 0, default: 0 },
-        storage_cost_per_gb_month_usd: { type: "number", minimum: 0, default: 0 },
+        storage_cost_per_gb_month_usd: { type: "number", minimum: 0 },
         egress_gb: { type: "number", minimum: 0, default: 0 },
-        egress_cost_per_gb_usd: { type: "number", minimum: 0, default: 0 },
+        egress_cost_per_gb_usd: { type: "number", minimum: 0 },
+        additional_flat_fees_usd: { type: "number", minimum: 0, default: 0 },
       },
     },
   },
   {
     name: "latens_get_provider_sync_status",
     description:
-      "Read-only operational status and synchronization freshness across all 8 GPU compute networks.",
+      "Read-only operational status, synchronization freshness across all 8 GPU compute networks, and $LTNS caller tier metadata.",
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -78,37 +117,96 @@ const TOOLS = [
       properties: {},
     },
   },
+  {
+    name: "latens_get_token_standing",
+    description:
+      "Verify live on-chain $LTNS balance on Robinhood Chain (4663) for any EVM wallet and inspect its active holder tier, OTC Desk fee bps, AI Broker quota, and Agent API RPM.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        address: {
+          type: "string",
+          description: "42-character EVM address (0x...) on Robinhood Chain. Defaults to LATENS_WALLET if set.",
+        },
+        refresh: {
+          type: "boolean",
+          default: false,
+        },
+      },
+    },
+  },
 ];
 
 async function executeTool(name, args = {}) {
   if (name === "latens_list_gpu_offers") {
     const params = new URLSearchParams();
-    for (const [k, v] of Object.entries(args)) {
-      if (v !== undefined && v !== null && v !== "") {
-        params.set(k, String(v));
-      }
-    }
+    const resolvedModel = args.model ?? args.gpu_model;
+    const resolvedMaxPrice = args.max_price_per_gpu_usd ?? args.max_hourly_usd;
+    if (resolvedModel) params.set("model", String(resolvedModel));
+    if (args.provider) params.set("provider", String(args.provider));
+    if (args.category) params.set("category", String(args.category));
+    if (args.min_vram_gb !== undefined) params.set("min_vram_gb", String(args.min_vram_gb));
+    if (resolvedMaxPrice !== undefined) params.set("max_price_per_gpu_usd", String(resolvedMaxPrice));
+    if (args.gpu_count !== undefined) params.set("gpu_count", String(args.gpu_count));
+    if (args.region) params.set("region", String(args.region));
+    if (args.limit !== undefined) params.set("limit", String(args.limit));
+
     const qs = params.toString();
-    const res = await fetch(`${BASE_URL}/api/v1/agent/offers${qs ? `?${qs}` : ""}`);
+    const res = await fetch(`${BASE_URL}/api/v1/agent/offers${qs ? `?${qs}` : ""}`, {
+      headers: buildHeaders(),
+    });
     return res.json();
   }
 
   if (name === "latens_list_gpu_models") {
-    const res = await fetch(`${BASE_URL}/api/v1/agent/models`);
+    const res = await fetch(`${BASE_URL}/api/v1/agent/models`, {
+      headers: buildHeaders(),
+    });
     return res.json();
   }
 
   if (name === "latens_calculate_compute_cost") {
+    const payload = {
+      offer_id: args.offer_id,
+      gpu_model: args.gpu_model,
+      gpu_count: args.gpu_count ?? args.instance_count ?? 1,
+      duration_hours: args.duration_hours,
+      hourly_price_per_gpu_usd: args.hourly_price_per_gpu_usd ?? args.hourly_rate_usd,
+      storage_gb: args.storage_gb ?? 0,
+      storage_cost_per_gb_month_usd: args.storage_cost_per_gb_month_usd,
+      egress_gb: args.egress_gb ?? 0,
+      egress_cost_per_gb_usd: args.egress_cost_per_gb_usd,
+      additional_flat_fees_usd: args.additional_flat_fees_usd ?? 0,
+    };
     const res = await fetch(`${BASE_URL}/api/v1/agent/calculate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(args),
+      headers: buildHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
     });
     return res.json();
   }
 
   if (name === "latens_get_provider_sync_status") {
-    const res = await fetch(`${BASE_URL}/api/v1/agent/status`);
+    const res = await fetch(`${BASE_URL}/api/v1/agent/status`, {
+      headers: buildHeaders(),
+    });
+    return res.json();
+  }
+
+  if (name === "latens_get_token_standing") {
+    const params = new URLSearchParams();
+    const target = String(args.address || DEFAULT_WALLET || "").trim();
+    if (target) params.set("address", target);
+    if (args.refresh) params.set("refresh", "1");
+    const qs = params.toString();
+    const res = await fetch(`${BASE_URL}/api/token/standing${qs ? `?${qs}` : ""}`, {
+      headers: buildHeaders({}, target),
+    });
     return res.json();
   }
 
@@ -142,7 +240,7 @@ rl.on("line", async (line) => {
       result: {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "latens-readonly-mcp", version: "0.1.0" },
+        serverInfo: { name: "latens-readonly-mcp", version: "0.2.0" },
       },
     });
     return;

@@ -1,7 +1,7 @@
 {
   "name": "@latens/mcp-server",
-  "version": "0.1.0",
-  "description": "Read-only Model Context Protocol (MCP) stdio server for autonomous AI agents querying normalized GPU supply and deterministic compute costs on LATENS.",
+  "version": "0.2.0",
+  "description": "Read-only Model Context Protocol (MCP) stdio server for autonomous AI agents querying normalized GPU supply, deterministic compute costs, and $LTNS holder standing on LATENS.",
   "type": "module",
   "bin": {
     "latens-mcp": "./src/server.mjs"
@@ -14,6 +14,7 @@
     "model-context-protocol",
     "gpu",
     "ai-agents",
+    "ltns",
     "compute",
     "robinhood-chain"
   ],
