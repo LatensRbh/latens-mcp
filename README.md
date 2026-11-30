@@ -21,6 +21,12 @@ Set `LATENS_WALLET` to an EVM wallet holding `$LTNS` (`0x6c29b040f7d139c93d22f8d
 1. **Zero Spend Authority**: All exposed tools carry `readOnlyHint: true` and `destructiveHint: false`. The server cannot provision instances, sign transactions, or spend funds.
 2. **Confidentiality Isolation**: This server communicates exclusively with the public stateless `/api/v1/agent/*` and `/api/token/standing` surfaces and has zero access to encrypted Private Compute Desk RFQs or wallet sessions.
 
+## Quick Setup (Zero Dependencies)
+
+```bash
+git clone https://github.com/LatensRbh/latens-mcp.git
+```
+
 ## MCP Client Configuration (Cursor / Claude Desktop)
 
 ```json
