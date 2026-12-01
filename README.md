@@ -1,6 +1,6 @@
 # `@latens/mcp-server`
 
-Read-only **Model Context Protocol (`MCP`)** JSON-RPC 2.0 stdio server for autonomous AI agents querying live normalized GPU compute supply, deterministic rental cost breakdowns, and on-chain `$LTNS` wallet standing on **LATENS** ([https://latens.trade](https://latens.trade)).
+Read-only **Model Context Protocol (`MCP`)** JSON-RPC 2.0 stdio server for autonomous AI agents querying live normalized GPU compute supply, deterministic LLM VRAM sizing, multi-offer TCO ranking, and on-chain `$LTNS` wallet standing on **LATENS** ([https://latens.trade](https://latens.trade)).
 
 ## Exposed Read-Only Tools
 
@@ -9,6 +9,8 @@ Read-only **Model Context Protocol (`MCP`)** JSON-RPC 2.0 stdio server for auton
 | `latens_list_gpu_offers` | Filter normalized GPU offers across 8 clouds by model, VRAM, category, provider, and max USD/hr | `true` |
 | `latens_list_gpu_models` | List indexed GPU models with min/median hourly pricing and active provider counts | `true` |
 | `latens_calculate_compute_cost` | Deterministic compute + persistent storage + outbound egress rental cost calculator | `true` |
+| `latens_estimate_llm_vram` | Deterministic local LLM VRAM estimator and multi-GPU hardware sizing for inference, LoRA, and full fine-tuning | `true` |
+| `latens_compare_offer_tco` | Rank live GPU offers by full TCO (compute + storage + egress) with optional `$LTNS` Private Desk fee schedules | `true` |
 | `latens_get_provider_sync_status` | Verify synchronization freshness, adapter health across 8 GPU networks, and caller `$LTNS` tier | `true` |
 | `latens_get_token_standing` | Inspect live on-chain `$LTNS` balance on Robinhood Chain (`4663`), active tier, OTC fee bps, and API RPM | `true` |
 
@@ -25,6 +27,8 @@ Set `LATENS_WALLET` to an EVM wallet holding `$LTNS` (`0x6c29b040f7d139c93d22f8d
 
 ```bash
 git clone https://github.com/LatensRbh/latens-mcp.git
+cd latens-mcp
+npm test
 ```
 
 ## MCP Client Configuration (Cursor / Claude Desktop)
@@ -48,6 +52,7 @@ git clone https://github.com/LatensRbh/latens-mcp.git
 
 - Live Platform: [https://latens.trade](https://latens.trade)
 - Utility & Tier Inspector: [https://latens.trade/utility](https://latens.trade/utility)
+- Changelog & Atom Feed: [https://latens.trade/changelog](https://latens.trade/changelog) · [https://latens.trade/feed.xml](https://latens.trade/feed.xml)
 - Documentation: [https://latens.trade/docs](https://latens.trade/docs)
 - X (Twitter): [@LatensCompute](https://x.com/LatensCompute)
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import readline from "node:readline";
+import { estimateLlmVramRequirements, rankOffersByTco } from "./sizing.mjs";
 
 const BASE_URL = (process.env.LATENS_API_URL || "https://latens.trade").replace(/\/+$/, "");
 const DEFAULT_WALLET = (process.env.LATENS_WALLET || "").trim();
@@ -13,7 +14,7 @@ function buildHeaders(extra = {}, walletOverride = "") {
   return headers;
 }
 
-const TOOLS = [
+export const TOOLS = [
   {
     name: "latens_list_gpu_offers",
     description:
@@ -104,6 +105,78 @@ const TOOLS = [
     },
   },
   {
+    name: "latens_estimate_llm_vram",
+    description:
+      "Deterministic local LLM VRAM and multi-GPU hardware sizing estimator for inference, LoRA fine-tuning, and full fine-tuning across fp32, fp16, bf16, fp8, int8, q8_0, q4_k_m, and int4 precisions.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["parameter_count_billions"],
+      properties: {
+        parameter_count_billions: {
+          type: "number",
+          exclusiveMinimum: 0,
+          description: "Model parameter count in billions (e.g. 8, 14, 32, 70, 405)",
+        },
+        quantization: {
+          type: "string",
+          enum: ["fp32", "fp16", "bf16", "fp8", "int8", "q8_0", "q4_k_m", "int4"],
+          default: "bf16",
+        },
+        mode: {
+          type: "string",
+          enum: ["inference", "lora_finetune", "full_finetune"],
+          default: "inference",
+        },
+        context_length: { type: "integer", minimum: 512, default: 8192 },
+        batch_size: { type: "integer", minimum: 1, default: 1 },
+        kv_cache_quantization: {
+          type: "string",
+          enum: ["fp16", "fp8", "int8"],
+          default: "fp16",
+        },
+        headroom_pct: { type: "number", minimum: 5, maximum: 50, default: 15 },
+      },
+    },
+  },
+  {
+    name: "latens_compare_offer_tco",
+    description:
+      "Fetch live normalized GPU offers and rank them deterministically by total cost of ownership (compute + persistent storage + outbound egress) with optional $LTNS OTC Desk fee schedule.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["duration_hours"],
+      properties: {
+        model: { type: "string", description: "Optional canonical GPU model filter" },
+        min_total_vram_gb: { type: "number", minimum: 0 },
+        duration_hours: { type: "number", exclusiveMinimum: 0 },
+        storage_gb: { type: "number", minimum: 0, default: 0 },
+        egress_gb: { type: "number", minimum: 0, default: 0 },
+        confirmed_only: { type: "boolean", default: true },
+        holder_tier: {
+          type: "string",
+          enum: ["open", "verified", "priority", "institutional"],
+          default: "open",
+        },
+        settlement_asset: {
+          type: "string",
+          enum: ["USDG", "LTNS", "ETH", "USD"],
+          default: "USDG",
+        },
+        limit: { type: "integer", minimum: 1, maximum: 50, default: 10 },
+      },
+    },
+  },
+  {
     name: "latens_get_provider_sync_status",
     description:
       "Read-only operational status, synchronization freshness across all 8 GPU compute networks, and $LTNS caller tier metadata.",
@@ -142,7 +215,24 @@ const TOOLS = [
   },
 ];
 
-async function executeTool(name, args = {}) {
+export async function executeTool(name, args = {}) {
+  if (name === "latens_estimate_llm_vram") {
+    return estimateLlmVramRequirements(args);
+  }
+
+  if (name === "latens_compare_offer_tco") {
+    const params = new URLSearchParams();
+    if (args.model) params.set("model", String(args.model));
+    params.set("available_only", "true");
+    params.set("limit", "100");
+    const res = await fetch(`${BASE_URL}/api/v1/agent/offers?${params.toString()}`, {
+      headers: buildHeaders(),
+    });
+    const raw = await res.json();
+    const offers = raw.data ?? raw.offers ?? [];
+    return rankOffersByTco(offers, args);
+  }
+
   if (name === "latens_list_gpu_offers") {
     const params = new URLSearchParams();
     const resolvedModel = args.model ?? args.gpu_model;
@@ -217,77 +307,83 @@ function sendJsonRpc(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  terminal: false,
-});
+export function startStdioServer() {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    terminal: false,
+  });
 
-rl.on("line", async (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
+  rl.on("line", async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
 
-  let req;
-  try {
-    req = JSON.parse(trimmed);
-  } catch {
-    return;
-  }
-
-  if (req.method === "initialize") {
-    sendJsonRpc({
-      jsonrpc: "2.0",
-      id: req.id,
-      result: {
-        protocolVersion: "2024-11-05",
-        capabilities: { tools: {} },
-        serverInfo: { name: "latens-readonly-mcp", version: "1.1.0" },
-      },
-    });
-    return;
-  }
-
-  if (req.method === "tools/list") {
-    sendJsonRpc({
-      jsonrpc: "2.0",
-      id: req.id,
-      result: { tools: TOOLS },
-    });
-    return;
-  }
-
-  if (req.method === "tools/call") {
+    let req;
     try {
-      const data = await executeTool(req.params?.name, req.params?.arguments);
+      req = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+
+    if (req.method === "initialize") {
       sendJsonRpc({
         jsonrpc: "2.0",
         id: req.id,
         result: {
-          content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+          protocolVersion: "2024-11-05",
+          capabilities: { tools: {} },
+          serverInfo: { name: "latens-readonly-mcp", version: "1.2.0" },
         },
       });
-    } catch (err) {
+      return;
+    }
+
+    if (req.method === "tools/list") {
       sendJsonRpc({
         jsonrpc: "2.0",
         id: req.id,
-        result: {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: err instanceof Error ? err.message : "Tool execution failed",
-            },
-          ],
-        },
+        result: { tools: TOOLS },
+      });
+      return;
+    }
+
+    if (req.method === "tools/call") {
+      try {
+        const data = await executeTool(req.params?.name, req.params?.arguments);
+        sendJsonRpc({
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+          },
+        });
+      } catch (err) {
+        sendJsonRpc({
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: err instanceof Error ? err.message : "Tool execution failed",
+              },
+            ],
+          },
+        });
+      }
+      return;
+    }
+
+    if (req.id !== undefined) {
+      sendJsonRpc({
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {},
       });
     }
-    return;
-  }
+  });
+}
 
-  if (req.id !== undefined) {
-    sendJsonRpc({
-      jsonrpc: "2.0",
-      id: req.id,
-      result: {},
-    });
-  }
-});
+if (import.meta.url === `file://${process.argv[1].replace(/\\/g, "/")}` || process.argv[1]?.endsWith("server.mjs")) {
+  startStdioServer();
+}
