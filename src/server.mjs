@@ -1,9 +1,12 @@
 #!/usr/bin/env node
+import fs from "node:fs";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 import { estimateLlmVramRequirements, rankOffersByTco } from "./sizing.mjs";
 
 const BASE_URL = (process.env.LATENS_API_URL || "https://latens.trade").replace(/\/+$/, "");
 const DEFAULT_WALLET = (process.env.LATENS_WALLET || "").trim();
+const MAX_ALL_OFFERS_CAP = 500;
 
 function buildHeaders(extra = {}, walletOverride = "") {
   const headers = { Accept: "application/json", ...extra };
@@ -18,7 +21,7 @@ export const TOOLS = [
   {
     name: "latens_list_gpu_offers",
     description:
-      "Read-only discovery of normalized GPU offers across Vast.ai, Runpod, CUDO Compute, Vultr Cloud GPU, Akash Network, Lambda Cloud, Crusoe Cloud, and Scaleway.",
+      "Read-only paginated discovery of normalized GPU offers across Vast.ai, Runpod, CUDO Compute, Vultr Cloud GPU, Akash Network, Lambda Cloud, Crusoe Cloud, and Scaleway. Sorted by price_asc by default. Set all=true to auto-paginate up to 500 matching offers.",
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -58,7 +61,29 @@ export const TOOLS = [
         max_hourly_usd: { type: "number", description: "Alias for max_price_per_gpu_usd" },
         gpu_count: { type: "integer", minimum: 1 },
         region: { type: "string" },
+        available_only: {
+          type: "boolean",
+          default: true,
+          description: "When true (default), returns currently available offers matching status.summary.filteredOffers.",
+        },
+        sort: {
+          type: "string",
+          enum: ["price_asc", "price_desc", "vram_desc"],
+          default: "price_asc",
+          description: "Deterministic sort order. Default is price_asc.",
+        },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          default: 0,
+          description: "Zero-based pagination offset.",
+        },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 15 },
+        all: {
+          type: "boolean",
+          default: false,
+          description: "When true, automatically paginates through all matching pages up to 500 offers.",
+        },
       },
     },
   },
@@ -74,6 +99,53 @@ export const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {},
+    },
+  },
+  {
+    name: "latens_get_price_history",
+    description:
+      "Read-only historical GPU pricing time series (min, median, max USD/GPU/hr, offer count, provider count) recorded in 15-minute UTC buckets with hourly and daily rollups. Never backfills or interpolates missing intervals.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["model"],
+      properties: {
+        model: {
+          type: "string",
+          description: "GPU model name or family (e.g. H100, H100 SXM, A100 SXM, RTX 4090)",
+        },
+        window: {
+          type: "string",
+          enum: ["24h", "7d", "30d"],
+          default: "24h",
+          description: "Historical lookback window.",
+        },
+        interval: {
+          type: "string",
+          enum: ["15m", "1h", "1d"],
+          default: "15m",
+          description: "Time bucket aggregation interval.",
+        },
+        category: {
+          type: "string",
+          enum: [
+            "all",
+            "dedicated_instance",
+            "secure_pod",
+            "community_pod",
+            "cloud_vm",
+            "bare_metal",
+            "decentralized_lease",
+            "interruptible_spot",
+          ],
+          default: "all",
+          description: "Optional product category filter (defaults to all).",
+        },
+      },
     },
   },
   {
@@ -179,7 +251,7 @@ export const TOOLS = [
   {
     name: "latens_get_provider_sync_status",
     description:
-      "Read-only operational status, synchronization freshness across all 8 GPU compute networks, and $LTNS caller tier metadata.",
+      "Read-only operational status, synchronization freshness across all 8 GPU compute networks, inventory counts (totalOffers vs filteredOffers), and $LTNS caller tier metadata.",
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -215,7 +287,30 @@ export const TOOLS = [
   },
 ];
 
-export async function executeTool(name, args = {}) {
+function buildOffersParams(args, overrides = {}) {
+  const params = new URLSearchParams();
+  const resolvedModel = args.model ?? args.gpu_model;
+  const resolvedMaxPrice = args.max_price_per_gpu_usd ?? args.max_hourly_usd;
+  if (resolvedModel) params.set("model", String(resolvedModel));
+  if (args.provider) params.set("provider", String(args.provider));
+  if (args.category) params.set("category", String(args.category));
+  if (args.min_vram_gb !== undefined) params.set("min_vram_gb", String(args.min_vram_gb));
+  if (resolvedMaxPrice !== undefined) params.set("max_price_per_gpu_usd", String(resolvedMaxPrice));
+  if (args.gpu_count !== undefined) params.set("gpu_count", String(args.gpu_count));
+  if (args.region) params.set("region", String(args.region));
+  if (args.available_only !== undefined) {
+    params.set("available_only", args.available_only ? "true" : "false");
+  }
+  if (args.sort) params.set("sort", String(args.sort));
+
+  const offset = overrides.offset !== undefined ? overrides.offset : args.offset;
+  const limit = overrides.limit !== undefined ? overrides.limit : args.limit;
+  if (offset !== undefined) params.set("offset", String(offset));
+  if (limit !== undefined) params.set("limit", String(limit));
+  return params;
+}
+
+export async function executeTool(name, args = {}, fetchImpl = fetch) {
   if (name === "latens_estimate_llm_vram") {
     return estimateLlmVramRequirements(args);
   }
@@ -225,7 +320,7 @@ export async function executeTool(name, args = {}) {
     if (args.model) params.set("model", String(args.model));
     params.set("available_only", "true");
     params.set("limit", "100");
-    const res = await fetch(`${BASE_URL}/api/v1/agent/offers?${params.toString()}`, {
+    const res = await fetchImpl(`${BASE_URL}/api/v1/agent/offers?${params.toString()}`, {
       headers: buildHeaders(),
     });
     const raw = await res.json();
@@ -234,29 +329,99 @@ export async function executeTool(name, args = {}) {
   }
 
   if (name === "latens_list_gpu_offers") {
-    const params = new URLSearchParams();
-    const resolvedModel = args.model ?? args.gpu_model;
-    const resolvedMaxPrice = args.max_price_per_gpu_usd ?? args.max_hourly_usd;
-    if (resolvedModel) params.set("model", String(resolvedModel));
-    if (args.provider) params.set("provider", String(args.provider));
-    if (args.category) params.set("category", String(args.category));
-    if (args.min_vram_gb !== undefined) params.set("min_vram_gb", String(args.min_vram_gb));
-    if (resolvedMaxPrice !== undefined) params.set("max_price_per_gpu_usd", String(resolvedMaxPrice));
-    if (args.gpu_count !== undefined) params.set("gpu_count", String(args.gpu_count));
-    if (args.region) params.set("region", String(args.region));
-    if (args.limit !== undefined) params.set("limit", String(args.limit));
+    if (args.all === true) {
+      const cap = MAX_ALL_OFFERS_CAP;
+      const startOffset =
+        typeof args.offset === "number" && args.offset > 0
+          ? Math.floor(args.offset)
+          : 0;
+      const collected = [];
+      let currentOffset = startOffset;
+      let pagesFetched = 0;
+      let lastMeta = null;
 
+      while (collected.length < cap) {
+        const remaining = cap - collected.length;
+        const pageLimit = Math.min(100, remaining);
+        const params = buildOffersParams(args, {
+          offset: currentOffset,
+          limit: pageLimit,
+        });
+        const res = await fetchImpl(`${BASE_URL}/api/v1/agent/offers?${params.toString()}`, {
+          headers: buildHeaders(),
+        });
+        const page = await res.json();
+        if (!res.ok) {
+          return page;
+        }
+        pagesFetched += 1;
+        lastMeta = page;
+        const items = page.data ?? page.offers ?? [];
+        collected.push(...items);
+
+        if (
+          page.next_offset === null ||
+          page.next_offset === undefined ||
+          items.length === 0
+        ) {
+          currentOffset = null;
+          break;
+        }
+        currentOffset = page.next_offset;
+      }
+
+      const total = lastMeta?.total ?? collected.length;
+      const truncated = currentOffset !== null && startOffset + collected.length < total;
+      return {
+        object: lastMeta?.object ?? "gpu_offer_list",
+        read_only: true,
+        execution_permitted: false,
+        generated_at: lastMeta?.generated_at ?? new Date().toISOString(),
+        last_synced_at: lastMeta?.last_synced_at ?? null,
+        has_stale_data: Boolean(lastMeta?.has_stale_data),
+        sort: lastMeta?.sort ?? args.sort ?? "price_asc",
+        offset: startOffset,
+        count: collected.length,
+        total,
+        next_offset: truncated ? currentOffset : null,
+        pages_fetched: pagesFetched,
+        truncated,
+        data: collected,
+      };
+    }
+
+    const params = buildOffersParams(args);
     const qs = params.toString();
-    const res = await fetch(`${BASE_URL}/api/v1/agent/offers${qs ? `?${qs}` : ""}`, {
+    const res = await fetchImpl(`${BASE_URL}/api/v1/agent/offers${qs ? `?${qs}` : ""}`, {
       headers: buildHeaders(),
     });
     return res.json();
   }
 
   if (name === "latens_list_gpu_models") {
-    const res = await fetch(`${BASE_URL}/api/v1/agent/models`, {
+    const res = await fetchImpl(`${BASE_URL}/api/v1/agent/models`, {
       headers: buildHeaders(),
     });
+    return res.json();
+  }
+
+  if (name === "latens_get_price_history") {
+    const model = String(args.model || "").trim();
+    if (!model) {
+      throw new Error("model is required for latens_get_price_history");
+    }
+    const params = new URLSearchParams();
+    params.set("model", model);
+    if (args.window) params.set("window", String(args.window));
+    if (args.interval) params.set("interval", String(args.interval));
+    if (args.category) params.set("category", String(args.category));
+
+    const res = await fetchImpl(
+      `${BASE_URL}/api/v1/agent/models/history?${params.toString()}`,
+      {
+        headers: buildHeaders(),
+      }
+    );
     return res.json();
   }
 
@@ -273,7 +438,7 @@ export async function executeTool(name, args = {}) {
       egress_cost_per_gb_usd: args.egress_cost_per_gb_usd,
       additional_flat_fees_usd: args.additional_flat_fees_usd ?? 0,
     };
-    const res = await fetch(`${BASE_URL}/api/v1/agent/calculate`, {
+    const res = await fetchImpl(`${BASE_URL}/api/v1/agent/calculate`, {
       method: "POST",
       headers: buildHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
@@ -282,7 +447,7 @@ export async function executeTool(name, args = {}) {
   }
 
   if (name === "latens_get_provider_sync_status") {
-    const res = await fetch(`${BASE_URL}/api/v1/agent/status`, {
+    const res = await fetchImpl(`${BASE_URL}/api/v1/agent/status`, {
       headers: buildHeaders(),
     });
     return res.json();
@@ -294,7 +459,7 @@ export async function executeTool(name, args = {}) {
     if (target) params.set("address", target);
     if (args.refresh) params.set("refresh", "1");
     const qs = params.toString();
-    const res = await fetch(`${BASE_URL}/api/token/standing${qs ? `?${qs}` : ""}`, {
+    const res = await fetchImpl(`${BASE_URL}/api/token/standing${qs ? `?${qs}` : ""}`, {
       headers: buildHeaders({}, target),
     });
     return res.json();
@@ -331,7 +496,7 @@ export function startStdioServer() {
         result: {
           protocolVersion: "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "latens-readonly-mcp", version: "1.2.0" },
+          serverInfo: { name: "latens-readonly-mcp", version: "1.3.0" },
         },
       });
       return;
@@ -384,6 +549,17 @@ export function startStdioServer() {
   });
 }
 
-if (import.meta.url === `file://${process.argv[1].replace(/\\/g, "/")}` || process.argv[1]?.endsWith("server.mjs")) {
+function isDirectCliExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    const currentFile = fs.realpathSync(fileURLToPath(import.meta.url));
+    const entryFile = fs.realpathSync(process.argv[1]);
+    return currentFile === entryFile;
+  } catch {
+    return process.argv[1].endsWith("server.mjs");
+  }
+}
+
+if (isDirectCliExecution()) {
   startStdioServer();
 }

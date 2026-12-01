@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { executeTool } from "../src/server.mjs";
 import { estimateLlmVramRequirements, rankOffersByTco } from "../src/sizing.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -84,7 +85,90 @@ test("rankOffersByTco excludes unavailable listings and ranks by total compute +
   assert.ok(ranked.spread_multiplier > 2);
 });
 
-test("MCP stdio JSON-RPC server initializes v1.2.0, lists 7 read-only tools, and executes latens_estimate_llm_vram", async () => {
+test("latens_list_gpu_offers supports all=true multi-page pagination and sort", async () => {
+  const seenUrls = [];
+  const mockOffers = Array.from({ length: 215 }, (_, idx) => ({
+    id: `offer-${idx + 1}`,
+    price_per_gpu_usd: Number((1 + idx * 0.01).toFixed(2)),
+  }));
+
+  const mockFetch = async (url) => {
+    seenUrls.push(String(url));
+    const parsed = new URL(String(url));
+    const offset = Number(parsed.searchParams.get("offset") || "0");
+    const limit = Number(parsed.searchParams.get("limit") || "50");
+    const slice = mockOffers.slice(offset, offset + limit);
+    const nextOffset = offset + slice.length < mockOffers.length ? offset + slice.length : null;
+
+    return new Response(
+      JSON.stringify({
+        object: "gpu_offer_list",
+        read_only: true,
+        sort: parsed.searchParams.get("sort") || "price_asc",
+        offset,
+        limit,
+        count: slice.length,
+        total: mockOffers.length,
+        next_offset: nextOffset,
+        data: slice,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  const result = await executeTool(
+    "latens_list_gpu_offers",
+    { sort: "price_asc", all: true },
+    mockFetch
+  );
+
+  assert.equal(result.count, 215);
+  assert.equal(result.total, 215);
+  assert.equal(result.pages_fetched, 3);
+  assert.equal(result.next_offset, null);
+  assert.equal(result.truncated, false);
+  assert.equal(seenUrls.length, 3);
+  assert.ok(seenUrls[0].includes("offset=0"));
+  assert.ok(seenUrls[1].includes("offset=100"));
+  assert.ok(seenUrls[2].includes("offset=200"));
+});
+
+test("latens_get_price_history calls /api/v1/agent/models/history with model, window, interval", async () => {
+  let calledUrl = "";
+  const mockFetch = async (url) => {
+    calledUrl = String(url);
+    return new Response(
+      JSON.stringify({
+        object: "gpu_price_history",
+        read_only: true,
+        model: "H100",
+        window: "24h",
+        interval: "15m",
+        first_recorded_at: "2026-12-01T21:15:00Z",
+        coverage_hours: 0.25,
+        points: [
+          { t: "2026-12-01T21:15:00Z", min: 1.7344, median: 2.39, max: 3.29, offers: 13, providers: 4 },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  const res = await executeTool(
+    "latens_get_price_history",
+    { model: "H100", window: "24h", interval: "15m" },
+    mockFetch
+  );
+
+  assert.ok(calledUrl.includes("/api/v1/agent/models/history?"));
+  assert.ok(calledUrl.includes("model=H100"));
+  assert.ok(calledUrl.includes("window=24h"));
+  assert.ok(calledUrl.includes("interval=15m"));
+  assert.equal(res.object, "gpu_price_history");
+  assert.equal(res.points.length, 1);
+});
+
+test("MCP stdio JSON-RPC server initializes v1.3.0, lists 8 read-only tools, and executes latens_estimate_llm_vram", async () => {
   const child = spawn(process.execPath, [serverPath], {
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -129,9 +213,11 @@ test("MCP stdio JSON-RPC server initializes v1.2.0, lists 7 read-only tools, and
   });
 
   assert.equal(responses.length, 3);
-  assert.equal(responses[0].result.serverInfo.version, "1.2.0");
-  assert.equal(responses[1].result.tools.length, 7);
+  assert.equal(responses[0].result.serverInfo.version, "1.3.0");
+  assert.equal(responses[1].result.tools.length, 8);
   assert.ok(responses[1].result.tools.every((t) => t.annotations?.readOnlyHint === true));
+  assert.ok(responses[1].result.tools.every((t) => t.annotations?.destructiveHint === false));
+  assert.ok(responses[1].result.tools.some((t) => t.name === "latens_get_price_history"));
 
   const payload = JSON.parse(responses[2].result.content[0].text);
   assert.equal(payload.deterministic, true);
