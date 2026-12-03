@@ -285,6 +285,71 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: "latens_x402_request_quote",
+    description:
+      "Request an HTTP 402 (x402) payment-gated GPU execution quote on Robinhood Chain (4663) in $LTNS, USDG, or native ETH with hard maxSpendUsd ceiling protection. Does not move funds on its own.",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["ssh_public_key"],
+      properties: {
+        wallet_address: {
+          type: "string",
+          description: "Agent EVM wallet address (0x...) on Robinhood Chain 4663.",
+        },
+        offer_id: { type: "string", description: "Optional Vast.ai offer ID (e.g. vast:12345)." },
+        gpu_model: { type: "string", description: "Desired GPU model if offer_id is omitted (e.g. RTX 4090, A100, H100)." },
+        gpu_count: { type: "integer", minimum: 1, default: 1 },
+        duration_hours: { type: "integer", minimum: 1, maximum: 168, default: 2 },
+        disk_gb: { type: "integer", minimum: 20, maximum: 500, default: 80 },
+        payment_asset: { type: "string", enum: ["LTNS", "USDG", "ETH"], default: "LTNS" },
+        ssh_public_key: { type: "string", description: "OpenSSH Ed25519 or RSA public key." },
+        max_spend_usd: { type: "number", default: 25 },
+      },
+    },
+  },
+  {
+    name: "latens_x402_settle_execution",
+    description:
+      "Submit a confirmed Robinhood Chain (4663) transaction hash via X-Payment header to verify settlement and provision the dedicated SSH GPU container.",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["quote_id", "tx_hash"],
+      properties: {
+        quote_id: { type: "string" },
+        tx_hash: { type: "string" },
+        wallet_address: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "latens_x402_get_rental_status",
+    description:
+      "Poll live SSH host, port, and container status for an x402-provisioned GPU lease using its Bearer rentalAccessToken.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["rental_id", "rental_access_token"],
+      properties: {
+        rental_id: { type: "string" },
+        rental_access_token: { type: "string" },
+      },
+    },
+  },
 ];
 
 function buildOffersParams(args, overrides = {}) {
@@ -465,7 +530,60 @@ export async function executeTool(name, args = {}, fetchImpl = fetch) {
     return res.json();
   }
 
-  throw new Error(`Unknown read-only tool: ${name}`);
+  if (name === "latens_x402_request_quote") {
+    const wallet = String(args.wallet_address || DEFAULT_WALLET || "").trim();
+    const payload = {
+      walletAddress: wallet || undefined,
+      offerId: args.offer_id,
+      gpuModel: args.gpu_model,
+      gpuCount: args.gpu_count ?? 1,
+      durationHours: args.duration_hours ?? 2,
+      diskGb: args.disk_gb ?? 80,
+      paymentAsset: args.payment_asset ?? "LTNS",
+      sshPublicKey: args.ssh_public_key,
+      maxSpendUsd: args.max_spend_usd ?? 25,
+    };
+    const res = await fetchImpl(`${BASE_URL}/api/v1/agent/execute`, {
+      method: "POST",
+      headers: buildHeaders({ "Content-Type": "application/json" }, wallet),
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  }
+
+  if (name === "latens_x402_settle_execution") {
+    const wallet = String(args.wallet_address || DEFAULT_WALLET || "").trim();
+    const xPayment = Buffer.from(
+      JSON.stringify({
+        quoteId: args.quote_id,
+        txHash: args.tx_hash,
+        payer: wallet || undefined,
+      }),
+      "utf8"
+    ).toString("base64");
+    const res = await fetchImpl(`${BASE_URL}/api/v1/agent/execute`, {
+      method: "POST",
+      headers: buildHeaders(
+        { "Content-Type": "application/json", "X-Payment": xPayment },
+        wallet
+      ),
+      body: JSON.stringify({}),
+    });
+    return res.json();
+  }
+
+  if (name === "latens_x402_get_rental_status") {
+    const token = String(args.rental_access_token || "").replace(/^Bearer\s+/i, "").trim();
+    const res = await fetchImpl(
+      `${BASE_URL}/api/v1/agent/rentals/${encodeURIComponent(String(args.rental_id))}`,
+      {
+        headers: buildHeaders({ Authorization: `Bearer ${token}` }),
+      }
+    );
+    return res.json();
+  }
+
+  throw new Error(`Unknown tool: ${name}`);
 }
 
 function sendJsonRpc(message) {
@@ -496,7 +614,7 @@ export function startStdioServer() {
         result: {
           protocolVersion: "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "latens-readonly-mcp", version: "1.3.0" },
+          serverInfo: { name: "latens-mcp", version: "1.4.0" },
         },
       });
       return;

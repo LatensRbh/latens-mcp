@@ -1,7 +1,7 @@
 {
   "name": "@latens/mcp-server",
-  "version": "1.3.0",
-  "description": "Read-only Model Context Protocol (MCP) stdio server for autonomous AI agents querying paginated GPU supply, genuine 15-minute GPU price history, LLM VRAM sizing, deterministic multi-offer TCO comparison, and $LTNS holder standing on LATENS.",
+  "version": "1.4.0",
+  "description": "Model Context Protocol (MCP) stdio server for autonomous AI agents querying GPU supply across 8 clouds, 15-minute GPU price history, LLM VRAM sizing, multi-offer TCO comparison, $LTNS standing, and HTTP 402 (x402) payment-gated GPU execution on Robinhood Chain (4663).",
   "type": "module",
   "publishConfig": {
     "access": "public"

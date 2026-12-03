@@ -75,8 +75,8 @@ Set `LATENS_WALLET` to an EVM wallet holding `$LTNS` (`0x6c29b040f7d139c93d22f8d
 
 ## Security Invariants
 
-1. **Zero Spend Authority**: All exposed tools carry `readOnlyHint: true` and `destructiveHint: false`. The server cannot provision instances, sign transactions, or spend funds.
-2. **Confidentiality Isolation**: This server communicates exclusively with the public stateless `/api/v1/agent/*` and `/api/token/standing` surfaces and has zero access to encrypted Private Compute Desk RFQs or wallet sessions.
+1. **Zero Wallet Custody**: The MCP server never holds private keys or signs transactions. Read-only discovery tools carry `readOnlyHint: true`, while `x402` execution tools (`latens_x402_request_quote`, `latens_x402_settle_execution`) enforce explicit `max_spend_usd` caps and require a caller-broadcast Robinhood Chain (`4663`) `tx_hash`.
+2. **Confidentiality Isolation**: This server communicates exclusively with `/api/v1/agent/*` and `/api/token/standing` and has zero access to encrypted Private Compute Desk RFQs or browser sessions.
 3. **Zero Runtime Dependencies**: Pure Node.js ESM with no third-party dependencies.
 
 ## MCP Client Configuration (Primary: `npx`)

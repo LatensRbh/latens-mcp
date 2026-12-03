@@ -168,7 +168,7 @@ test("latens_get_price_history calls /api/v1/agent/models/history with model, wi
   assert.equal(res.points.length, 1);
 });
 
-test("MCP stdio JSON-RPC server initializes v1.3.0, lists 8 read-only tools, and executes latens_estimate_llm_vram", async () => {
+test("MCP stdio JSON-RPC server initializes v1.4.0, lists 11 tools including x402 execution, and executes latens_estimate_llm_vram", async () => {
   const child = spawn(process.execPath, [serverPath], {
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -213,11 +213,12 @@ test("MCP stdio JSON-RPC server initializes v1.3.0, lists 8 read-only tools, and
   });
 
   assert.equal(responses.length, 3);
-  assert.equal(responses[0].result.serverInfo.version, "1.3.0");
-  assert.equal(responses[1].result.tools.length, 8);
-  assert.ok(responses[1].result.tools.every((t) => t.annotations?.readOnlyHint === true));
+  assert.equal(responses[0].result.serverInfo.version, "1.4.0");
+  assert.equal(responses[1].result.tools.length, 11);
   assert.ok(responses[1].result.tools.every((t) => t.annotations?.destructiveHint === false));
   assert.ok(responses[1].result.tools.some((t) => t.name === "latens_get_price_history"));
+  assert.ok(responses[1].result.tools.some((t) => t.name === "latens_x402_request_quote"));
+  assert.ok(responses[1].result.tools.some((t) => t.name === "latens_x402_settle_execution"));
 
   const payload = JSON.parse(responses[2].result.content[0].text);
   assert.equal(payload.deterministic, true);
